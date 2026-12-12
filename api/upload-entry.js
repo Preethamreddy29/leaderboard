@@ -2,25 +2,26 @@
 
 import mongoose from 'mongoose';
 
-// --- 1. DB CONNECTION & MODELS (Replicated) ---
 const MONGO_URI = process.env.MONGO_URI;
 let cachedDb = null;
 
 const connectToDatabase = async () => {
-    if (cachedDb) return cachedDb;
+    if (cachedDb && mongoose.connection.readyState === 1) return cachedDb;
 
     try {
         const db = await mongoose.connect(MONGO_URI);
-        cachedDb = db.connection.db;
+        cachedDb = db;
         return cachedDb;
     } catch (error) {
         console.error('MongoDB connection error in upload-entry:', error);
         throw new Error('Failed to connect to the database.');
     }
-}
+};
 
-// Mongoose Schemas (Required to write and read data)
-const UserSchema = new mongoose.Schema({ /* ... same schema as User.js ... */ });
+const UserSchema = new mongoose.Schema({
+    email: { type: String, required: true, unique: true },
+    ticketCount: { type: Number, required: true, default: 0 },
+}, { timestamps: true });
 const User = mongoose.models.User || mongoose.model('User', UserSchema);
 
 const EntrySchema = new mongoose.Schema({
@@ -31,11 +32,8 @@ const EntrySchema = new mongoose.Schema({
 }, { timestamps: true });
 const Entry = mongoose.models.Entry || mongoose.model('Entry', EntrySchema);
 
-
-// --- 2. VERCEL SERVERLESS HANDLER ---
 export default async function handler(req, res) {
     if (req.method === 'POST') {
-        // --- A. Handle Entry Submission ---
         const { title, url, email } = req.body;
 
         if (!title || !url || !email) {
@@ -44,14 +42,12 @@ export default async function handler(req, res) {
 
         try {
             await connectToDatabase();
-            
-            // 1. Find the user ID
+
             const user = await User.findOne({ email });
             if (!user) {
                 return res.status(404).json({ message: 'User not found.' });
             }
 
-            // 2. Create and save the new entry
             const newEntry = await Entry.create({
                 userId: user._id,
                 userEmail: user.email,
@@ -59,27 +55,21 @@ export default async function handler(req, res) {
                 url,
             });
 
-            console.log(`✅ Entry uploaded: ${newEntry.title}`);
-
-            // The code proceeds to fetch the full leaderboard and return it
+            console.log(`Entry uploaded: ${newEntry.title}`);
         } catch (error) {
             console.error('Error processing entry submission:', error);
             return res.status(500).json({ message: 'Failed to save entry.' });
         }
     }
 
-    // --- B. Handle Leaderboard Fetch (Runs after POST or during GET) ---
     try {
         await connectToDatabase();
 
-        // Fetch all entries, sorted by creation date (newest first)
         const leaderboard = await Entry.find({})
-            .select('title url userEmail createdAt') // Select only necessary fields
-            .sort({ createdAt: -1 }); // Newest entries appear instantly at the top
+            .select('title url userEmail createdAt')
+            .sort({ createdAt: -1 });
 
-        // Return the full leaderboard list
         return res.status(200).json({ leaderboard });
-        
     } catch (error) {
         console.error('Error fetching leaderboard:', error);
         return res.status(500).json({ message: 'Failed to fetch leaderboard data.' });
